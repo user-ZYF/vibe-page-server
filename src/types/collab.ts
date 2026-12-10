@@ -90,8 +90,8 @@ export interface CollabStyleOp {
   selector: string;
   /** 规则类型 */
   ruleType: number;
-  /** 完整 at-rule 文本 */
-  atRuleCssText?: string;
+  /** 完整规则文本 */
+  ruleBlockText?: string;
   /** 样式声明（值为 null 表示删除该属性；缺省表示删除整条规则） */
   style?: Record<string, string | null>;
 }

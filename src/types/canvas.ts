@@ -139,24 +139,24 @@ export enum HeadingLevelEnum {
 export enum StyleRuleTypeEnum {
   /** 未定义 */
   UNDEFINED = 0,
-  /** 可编辑的规则（id或单一class选择器，支持可视化编辑） */
+  /** 可编辑的规则 */
   EDITABLE = 1,
-  /** 原样透传的声明规则（其他选择器，不支持可视化编辑） */
+  /** 原样透传的完整普通样式规则块 */
   RAW = 2,
-  /** 原样透传的 at-rule */
+  /** 原样透传的完整 at-rule */
   AT_RULE = 3,
 }
 
 /** 画布样式规则项 */
-export interface CanvasStyleRule {
+export interface ParsedCssRule {
   /** 规则类型 */
   type: StyleRuleTypeEnum;
-  /** 选择器文本（atRuleCssText 规则为空字符串） */
+  /** 选择器文本 */
   selector: string;
-  /** 样式声明原始内容键值对（kebab-case 键名，含 !important） */
+  /** 样式声明键值对 */
   style: Record<string, string>;
-  /** 完整 at-rule 文本（AT_RULE 时使用） */
-  atRuleCssText?: string;
+  /** 完整规则文本 */
+  ruleBlockText?: string;
 }
 
 /** 元素 class 项 */
@@ -591,5 +591,5 @@ export interface CanvasStorageData {
   /** 根元素（含整棵子元素树，与普通元素一样参与协作同步） */
   root: CanvasRootElement;
   /** 样式规则清单 */
-  styleRules?: CanvasStyleRule[];
+  styleRules?: ParsedCssRule[];
 }
