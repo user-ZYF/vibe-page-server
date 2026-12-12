@@ -24,10 +24,10 @@ export interface ShareStatusResult {
 
 /** 单页画布落库调度状态 */
 export interface PagePersistState {
-  /** 暂存待写库的最新画布数据（null 表示无脏数据） */
+  /** 暂存待写库的最新画布数据 */
   pending: CanvasStorageData | null;
-  /** 防抖定时器：修改停止 PERSIST_DELAY_MS 后触发落库（null 表示未调度） */
+  /** 防抖定时器 */
   timer: NodeJS.Timeout | null;
-  /** 写库串行队列：后提交的写一定在前一个写完成后执行，避免乱序覆盖 */
+  /** 写库串行队列 */
   queue: Promise<void>;
 }

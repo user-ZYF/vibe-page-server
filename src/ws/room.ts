@@ -7,9 +7,8 @@ import type {
   CollabOpMsg,
   CollabRoom,
   RoomMember,
-  RoomMeta,
 } from '../types/collab.js';
-import type { CanvasStorageData, CanvasInnerElement } from '../types/canvas.js';
+import { isParentElement, type CanvasStorageData, type CanvasInnerElement } from '../types/canvas.js';
 import { CollabMsgTypeEnum as MsgType } from '../types/collab.js';
 import { CollabCloseCodeEnum, MAX_ROOM_MEMBERS } from '../constants/collab.js';
 import { schedulePersistPageContent, flushPersistPageContent } from '../services/page.js';
@@ -23,26 +22,28 @@ const rooms = new Map<number, CollabRoom>();
  * 获取房间，不存在则创建
  * @param pageId 页面 ID
  * @param canvasData 初始画布数据（首次创建时从数据库读出）
- * @param meta 页面元信息（标题、所有者）
+ * @param title 页面标题
+ * @param userId 页面所有者用户 ID
  */
 export function getOrCreateRoom(
   pageId: number,
   canvasData: CanvasStorageData,
-  meta: RoomMeta,
+  title: string,
+  userId: number,
 ): CollabRoom {
   let room = rooms.get(pageId);
   if (!room) {
-    room = { pageId, title: meta.title, userId: meta.userId, canvasData, members: new Map(), selections: new Map() };
+    room = { pageId, title, userId, canvasData, members: new Map(), selections: new Map() };
     rooms.set(pageId, room);
   }
   return room;
 }
 
 /**
- * 分享关闭/令牌重置：踢掉房间内所有非所有者连接（所有者不依赖 shareToken，保留）
+ * 分享关闭/令牌重置：踢掉房间内所有非所有者连接
  * @param pageId 页面 ID
  */
-export function kickSharedMembers(pageId: number): void {
+export function kickSharedMembers(pageId: number) {
   const room = rooms.get(pageId);
   if (!room) return;
   for (const [socket, member] of room.members) {
@@ -53,9 +54,9 @@ export function kickSharedMembers(pageId: number): void {
 }
 
 /** 从房间表移除 */
-export function removeRoom(room: CollabRoom): void {
+export function removeRoom(room: CollabRoom) {
   rooms.delete(room.pageId);
-  // 销毁前冲刷可能仍在暂存中的画布数据
+  // 冲刷暂存的画布数据到数据库
   flushPersistPageContent(room.pageId, room.canvasData);
 }
 
@@ -64,10 +65,10 @@ export function removeRoom(room: CollabRoom): void {
 /**
  * 成员加入房间
  * @param room 房间
- * @param member 成员；房间已满直接关闭连接；同账号已在房间时踢掉旧连接，由新连接顶替
+ * @param member 成员
  */
-export function joinRoom(room: CollabRoom, member: RoomMember): void {
-  // 同账号已在房间中：移出旧成员并断开其连接，阻止同账号多次进入同一个房间
+export function joinRoom(room: CollabRoom, member: RoomMember) {
+  // 同账号已在房间中，断开旧连接，保存新连接
   const existing = findMember(room, member.userId);
   if (existing) {
     leaveRoom(room, existing.socket);
@@ -79,7 +80,7 @@ export function joinRoom(room: CollabRoom, member: RoomMember): void {
     return;
   }
   room.members.set(member.socket, member);
-  // 发送init数据
+  // 发送init消息
   send(member.socket, {
     type: MsgType.INIT,
     title: room.title,
@@ -93,11 +94,11 @@ export function joinRoom(room: CollabRoom, member: RoomMember): void {
 }
 
 /**
- * 成员离开房间：释放其所有选中标记、广播成员列表；房间空了由调用方负责销毁
+ * 成员离开房间
  * @param room 房间
  * @param socket 连接
  */
-export function leaveRoom(room: CollabRoom, socket: WebSocket): void {
+export function leaveRoom(room: CollabRoom, socket: WebSocket) {
   const member = room.members.get(socket);
   if (!member) return;
   room.members.delete(socket);
@@ -108,23 +109,22 @@ export function leaveRoom(room: CollabRoom, socket: WebSocket): void {
 // ==================== 画布修改 ====================
 
 /**
- * 处理客户端修改包：基准数据比对 -> 采信客户端应用结果 -> 广播
- * 服务端不感知画布结构，ops 由前端保证可正确应用
+ * 处理客户端修改包
  * @param room 房间
  * @param socket 发送者连接
- * @param msg 修改包（基准数据 + 应用后的画布数据 + 语义操作列表）
+ * @param msg 修改包
  */
-export function handleOp(room: CollabRoom, socket: WebSocket, msg: CollabOpMsg): void {
+export function handleOp(room: CollabRoom, socket: WebSocket, msg: CollabOpMsg) {
   const member = room.members.get(socket);
   if (!member) return;
 
-  // 基准不一致（客户端数据过期）：拒收并回传最新画布数据，客户端对齐后重发
+  // 基准不一致：拒收并回传最新画布数据，客户端对齐后重发
   if (!isDeepStrictEqual(msg.baseData, room.canvasData)) {
     send(socket, { type: MsgType.REJECT, canvasData: room.canvasData });
     return;
   }
 
-  // 提交：直接采信客户端应用后的画布数据
+  // 信任客户端应用后的画布数据
   room.canvasData = msg.canvasData;
   send(socket, { type: MsgType.ACK });
   broadcast(room, socket, {
@@ -134,18 +134,16 @@ export function handleOp(room: CollabRoom, socket: WebSocket, msg: CollabOpMsg):
     userId: member.userId,
   });
 
-  // 本次修改删除掉的元素若带选中标记（含自己的），自动释放
+  // 本次修改删除掉的元素若带选中标记，自动释放
   pruneStaleSelections(room);
-  // 标记脏数据并延迟合并落库（串行队列保证写库顺序）
+  // 修改落库
   schedulePersistPageContent(room.pageId, room.canvasData);
 }
 
 // ==================== 选中标记 ====================
 
 /**
- * 处理元素选中变化：cur 为成员当前唯一选中，清扫其在其他元素上的标记后写入 cur（仅标记持有者本人可移除）
- * 仅作展示；同元素可被多人同时选中，各自保留标记
- * 基准不一致（客户端数据过期）：拒收并回传最新画布数据，客户端对齐后可重新选中
+ * 处理元素选中变化
  * @param room 房间
  * @param socket 发送者连接
  * @param cur 当前选中的元素 ID（null 表示当前未选中）
@@ -156,20 +154,22 @@ export function handleSelect(
   socket: WebSocket,
   cur: string | null,
   baseData: CanvasStorageData,
-): void {
+) {
   const member = room.members.get(socket);
   if (!member) return;
+  // 基准校验
   if (!isDeepStrictEqual(baseData, room.canvasData)) {
     send(socket, { type: MsgType.REJECT, canvasData: room.canvasData });
     return;
   }
-  // 成员同一时刻只持有一个选中标记：释放 cur 以外的全部旧标记（含客户端未上报的残留）
+  // 释放用户的旧选中
   for (const [elementId] of room.selections) {
     if (elementId !== cur && dropSelection(room, elementId, member.userId)) {
       broadcastSelection(room, elementId);
     }
   }
   if (cur) {
+    // 添加选中
     const userIds = room.selections.get(cur) ?? [];
     if (!userIds.includes(member.userId)) {
       userIds.push(member.userId);
@@ -193,7 +193,7 @@ function dropSelection(room: CollabRoom, elementId: string, userId: number): boo
 }
 
 /** 释放某成员的全部选中标记并广播 */
-function releaseUserSelections(room: CollabRoom, userId: number): void {
+function releaseUserSelections(room: CollabRoom, userId: number) {
   for (const [elementId] of room.selections) {
     if (dropSelection(room, elementId, userId)) {
       broadcastSelection(room, elementId);
@@ -202,7 +202,7 @@ function releaseUserSelections(room: CollabRoom, userId: number): void {
 }
 
 /** 清理因元素被删除而失效的选中标记，并广播释放 */
-function pruneStaleSelections(room: CollabRoom): void {
+function pruneStaleSelections(room: CollabRoom) {
   if (room.selections.size === 0) return;
   const ids = collectElementIds(room.canvasData);
   for (const [elementId] of room.selections) {
@@ -214,7 +214,7 @@ function pruneStaleSelections(room: CollabRoom): void {
 }
 
 /** 广播某元素当前的完整标记状态（空成员列表表示标记已全部移除） */
-function broadcastSelection(room: CollabRoom, elementId: string): void {
+function broadcastSelection(room: CollabRoom, elementId: string) {
   broadcast(room, null, {
     type: MsgType.SELECTION_UPDATE,
     elementId,
@@ -246,22 +246,17 @@ function collectElementIds(canvasData: CanvasStorageData): Set<string> {
   const walk = (list: CanvasInnerElement[] | undefined) => {
     for (const el of list ?? []) {
       ids.add(el.id);
-      if (hasChildren(el)) walk(el.children);
+      if (isParentElement(el)) walk(el.children);
     }
   };
   walk(canvasData.root.children);
   return ids;
 }
 
-/** 判断元素是否可包含子元素（children 为数组即视为容器） */
-function hasChildren(el: CanvasInnerElement): el is CanvasInnerElement & { children: CanvasInnerElement[] } {
-  return Array.isArray((el as { children?: unknown }).children);
-}
-
 // ==================== 成员工具 ====================
 
 /** 广播当前成员列表 */
-function broadcastMembers(room: CollabRoom): void {
+function broadcastMembers(room: CollabRoom) {
   broadcast(room, null, { type: MsgType.MEMBERS, members: memberList(room) });
 }
 
@@ -289,7 +284,7 @@ function memberInfo(member: RoomMember): CollabMember {
 // ==================== 消息发送 ====================
 
 /** 广播消息 */
-function broadcast(room: CollabRoom, except: WebSocket | null, msg: CollabServerMsg): void {
+function broadcast(room: CollabRoom, except: WebSocket | null, msg: CollabServerMsg) {
   const data = JSON.stringify(msg);
   for (const [socket] of room.members) {
     if (socket !== except && socket.readyState === WebSocket.OPEN) {
@@ -299,8 +294,9 @@ function broadcast(room: CollabRoom, except: WebSocket | null, msg: CollabServer
 }
 
 /** 单独发送消息 */
-function send(socket: WebSocket, msg: CollabServerMsg): void {
+function send(socket: WebSocket, msg: CollabServerMsg) {
   if (socket.readyState === WebSocket.OPEN) {
+    // 消息格式只能是字符串
     socket.send(JSON.stringify(msg));
   }
 }

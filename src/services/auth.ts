@@ -9,6 +9,7 @@ import { sequelize } from '../db.js';
 import { Page, RefreshToken, User, type LoginResult, type UserInfo } from '../models/index.js';
 import type { LoginBody, RegisterBody, TokenAuthResult } from '../types/auth.js';
 import { generateToken, parseToken } from '../utils/jwt.js';
+import { kickUserConnections } from '../ws/connections.js';
 
 /** 新用户默认画布标题 */
 const SAMPLE_PAGE_TITLE = '示例画布';
@@ -38,7 +39,8 @@ export async function register({ username, password, nickname }: RegisterBody): 
  * 登录
  */
 export async function login({ username, password }: LoginBody): Promise<LoginResult> {
-  return sequelize.transaction(async (t) => {
+  let newSessionId = '';
+  const result = await sequelize.transaction(async (t) => {
     const user = await User.findOne({ where: { username }, transaction: t });
     if (!user || !bcrypt.compareSync(password, user.password)) {
       throw new BizException(ResultCodeEnum.BAD_REQUEST, '用户名或密码错误');
@@ -51,6 +53,7 @@ export async function login({ username, password }: LoginBody): Promise<LoginRes
     );
     user.sessionId = randomUUID();
     await user.save({ transaction: t });
+    newSessionId = user.sessionId;
 
     return {
       accessToken: generateToken(user.id, user.username, user.sessionId),
@@ -58,6 +61,9 @@ export async function login({ username, password }: LoginBody): Promise<LoginRes
       userInfo: user.toJSON(),
     };
   });
+  // 新会话顶替旧会话：断开该用户旧会话残留的协作连接
+  kickUserConnections(result.userInfo.id, newSessionId);
+  return result;
 }
 
 /** 为新用户播种一张示例画布，资源缺失时跳过不影响注册 */
@@ -105,7 +111,7 @@ export async function issueRefreshToken(
  */
 export async function refresh(token: string): Promise<LoginResult> {
   return sequelize.transaction(async (t) => {
-    // 行锁锁定旧令牌并校验状态：并发刷新只有一个请求能成功，防止令牌重复使用（导致一个旧Refresh Token生成多个新Refresh Token）
+    // 并发刷新只有一个请求能成功，防止令牌重复使用（导致一个旧Refresh Token生成多个新Refresh Token）
     const oldToken = await RefreshToken.findOne({
       where: { token },
       transaction: t,
@@ -118,17 +124,17 @@ export async function refresh(token: string): Promise<LoginResult> {
     if (!user) {
       throw new BizException(ResultCodeEnum.UNAUTHORIZED, '用户不存在，请重新登录');
     }
-    // 会话一致性：令牌签发时绑定的会话必须仍是当前会话，否则是已被新登录顶替的残留令牌
     if (oldToken.sessionId !== user.sessionId) {
-      await oldToken.update({ revoked: 1 }, { transaction: t });
+      await oldToken.update({ revoked: 1 });
       throw new BizException(ResultCodeEnum.UNAUTHORIZED, '刷新令牌无效或已过期，请重新登录');
     }
     if (oldToken.expiresAt <= Date.now()) {
-      // 活跃令牌自然过期说明会话终结，清空 sessionId 让残留访问令牌立即失效
       await User.update(
         { sessionId: '' },
-        { where: { id: user.id }, transaction: t },
+        { where: { id: user.id } },
       );
+      // 断开该用户全部协作连接
+      kickUserConnections(user.id);
       throw new BizException(ResultCodeEnum.UNAUTHORIZED, '刷新令牌无效或已过期，请重新登录');
     }
     await oldToken.update({ revoked: 1 }, { transaction: t });
@@ -148,9 +154,9 @@ export async function refresh(token: string): Promise<LoginResult> {
  * @param token 刷新令牌
  */
 export async function logout(token: string): Promise<void> {
-  await sequelize.transaction(async (t) => {
+  const userId = await sequelize.transaction(async (t) => {
     const record = await RefreshToken.findOne({ where: { token }, transaction: t });
-    if (!record) return;
+    if (!record) return null;
     // 作废刷新令牌
     await RefreshToken.update(
       { revoked: 1 },
@@ -161,7 +167,10 @@ export async function logout(token: string): Promise<void> {
       { sessionId: '' },
       { where: { id: record.userId }, transaction: t },
     );
+    return record.userId;
   });
+  // 登出：断开该用户全部协作连接
+  if (userId != null) kickUserConnections(userId);
 }
 
 /**

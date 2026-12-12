@@ -4,7 +4,7 @@ import { ResultCodeEnum } from '../constants/result-code.js';
 import { Page, type PageInfo, type PageListItem } from '../models/index.js';
 import type { PageCreateBody, PageRenameBody, ShareStatusResult, PagePersistState } from '../types/page.js';
 import type { CanvasStorageData } from '../types/canvas.js';
-import { PERSIST_DELAY_MS } from '../constants/collab.js';
+import { PERSIST_DELAY_MS, PERSIST_RETRY_DELAY_MS } from '../constants/collab.js';
 
 /**
  * 当前用户的画布列表
@@ -107,11 +107,20 @@ function getPersistState(pageId: number): PagePersistState {
 }
 
 /**
- * 协作修改落库（防抖）：每次修改重置定时器，停止修改 PERSIST_DELAY_MS 后落库
+ * 获取尚未落库的暂存画布数据
+ * @param pageId 页面 ID
+ * @returns 暂存数据
+ */
+export function getPendingContent(pageId: number): CanvasStorageData | null {
+  return persistStates.get(pageId)?.pending ?? null;
+}
+
+/**
+ * 协作修改防抖落库
  * @param pageId 页面 ID
  * @param canvasData 最新画布数据
  */
-export function schedulePersistPageContent(pageId: number, canvasData: CanvasStorageData): void {
+export function schedulePersistPageContent(pageId: number, canvasData: CanvasStorageData) {
   const state = getPersistState(pageId);
   state.pending = canvasData;
   if (state.timer) clearTimeout(state.timer);
@@ -126,7 +135,7 @@ export function schedulePersistPageContent(pageId: number, canvasData: CanvasSto
  * @param pageId 页面 ID
  * @param canvasData 最新画布数据
  */
-export function flushPersistPageContent(pageId: number, canvasData: CanvasStorageData): void {
+export function flushPersistPageContent(pageId: number, canvasData: CanvasStorageData) {
   const state = getPersistState(pageId);
   state.pending = canvasData;
   if (state.timer) {
@@ -136,8 +145,8 @@ export function flushPersistPageContent(pageId: number, canvasData: CanvasStorag
   persist(pageId, state);
 }
 
-/** 把写库任务排入串行队列（promise 链保证同页写库有序）；执行时取最新暂存数据，失败保留待下次触发重试 */
-function persist(pageId: number, state: PagePersistState): void {
+/** 把写库任务排入串行队列 */
+function persist(pageId: number, state: PagePersistState) {
   // 写库和写完的时机无对应关系（后发起的 UPDATE 可能先完成），需串行保证旧数据不会覆盖新数据
   state.queue = state.queue.then(async () => {
     // 执行时才取暂存：期间若有新数据进来，直接写最新一份，旧快照自动跳过
@@ -145,16 +154,15 @@ function persist(pageId: number, state: PagePersistState): void {
     if (!data) return;
     try {
       await Page.update({ content: JSON.stringify(data) }, { where: { id: pageId } });
-      // 写库期间暂存未被新数据覆盖才清空，否则保留更新的数据等下次写
+      // 写完后清空暂存数据
       if (state.pending === data) state.pending = null;
     } catch (err) {
-      // 失败：暂存原样保留并重启防抖定时器，PERSIST_DELAY_MS 后自动重试
-      console.error(`[collab] 页面 ${pageId} 落库失败，${PERSIST_DELAY_MS}ms 后重试`, err);
+      // 写库失败，延迟一段时间后重试
       if (!state.timer && state.pending) {
         state.timer = setTimeout(() => {
           state.timer = null;
           persist(pageId, state);
-        }, PERSIST_DELAY_MS);
+        }, PERSIST_RETRY_DELAY_MS);
       }
     }
   });

@@ -207,14 +207,6 @@ export interface RoomMember extends CollabMember {
   socket: WebSocket;
 }
 
-/** 房间元信息 */
-export interface RoomMeta {
-  /** 页面标题 */
-  title: string;
-  /** 页面所有者用户 ID */
-  userId: number;
-}
-
 /** 连接上下文（WebSocket 鉴权通过后挂到连接上） */
 export interface ConnContext {
   /** 当前用户 ID */
