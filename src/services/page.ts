@@ -66,6 +66,7 @@ export async function deletePage(userId: number, id: number): Promise<void> {
  */
 export async function enableShare(userId: number, id: number): Promise<ShareStatusResult> {
   const page = await requireOwnedPage(userId, id);
+  // 开启协作分享，修改记录的shareToken为随机字符串即可
   const shareToken = randomUUID();
   await page.update({ shareToken });
   return { shareToken };
@@ -78,6 +79,7 @@ export async function enableShare(userId: number, id: number): Promise<ShareStat
  */
 export async function disableShare(userId: number, id: number): Promise<void> {
   const page = await requireOwnedPage(userId, id);
+  // 将记录中的shareToken替换为空串即为关闭
   await page.update({ shareToken: '' });
 }
 

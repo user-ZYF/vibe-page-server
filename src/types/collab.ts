@@ -32,23 +32,21 @@ export enum CollabOpTypeEnum {
   ADD = 1,
   /** 删除元素（含子树） */
   REMOVE = 2,
-  /** 移动元素 */
-  MOVE = 3,
   /** 更新元素属性 */
-  UPDATE = 4,
+  UPDATE = 3,
   /** 样式规则设置 */
-  STYLE_SET = 5,
+  STYLE_SET = 4,
 }
 
-/** 新增元素操作（beforeId 为插入点后的兄弟元素 id，null 表示追加到末尾） */
+/** 新增元素操作（parentId 为空表示替换根元素，用于根元素 id 变更场景） */
 export interface CollabAddOp {
   /** 操作类型 */
   type: CollabOpTypeEnum.ADD;
   /** 目标父元素 id */
   parentId: string;
-  /** 插入到该元素之前（null 表示追加） */
-  beforeId: string | null;
-  /** 新增元素（含完整子树） */
+  /** 插入到目标父元素 children 中的下标 */
+  index: number;
+  /** 新增元素（含完整子树；parentId 为空时为整棵根元素） */
   element: CanvasInnerElement;
 }
 
@@ -60,25 +58,13 @@ export interface CollabRemoveOp {
   id: string;
 }
 
-/** 移动元素操作 */
-export interface CollabMoveOp {
-  /** 操作类型 */
-  type: CollabOpTypeEnum.MOVE;
-  /** 元素 id */
-  id: string;
-  /** 目标父元素 id */
-  parentId: string;
-  /** 插入到该元素之前（null 表示追加） */
-  beforeId: string | null;
-}
-
-/** 更新元素属性操作（浅合并；值为 null 表示删除该属性；id/type/children 不可更新） */
+/** 更新元素属性操作 */
 export interface CollabUpdateOp {
   /** 操作类型 */
   type: CollabOpTypeEnum.UPDATE;
   /** 元素 id */
   id: string;
-  /** 属性补丁 */
+  /** 属性补丁（值为null表示被删除） */
   props: Record<string, unknown>;
 }
 
@@ -92,7 +78,7 @@ export interface CollabStyleOp {
   ruleType: number;
   /** 完整规则文本 */
   ruleBlockText?: string;
-  /** 样式声明（值为 null 表示删除该属性；缺省表示删除整条规则） */
+  /** 样式声明（value为null表示删除该属性；对象缺省表示删除整条规则） */
   style?: Record<string, string | null>;
 }
 
@@ -100,7 +86,6 @@ export interface CollabStyleOp {
 export type CollabOp =
   | CollabAddOp
   | CollabRemoveOp
-  | CollabMoveOp
   | CollabUpdateOp
   | CollabStyleOp;
 
@@ -155,7 +140,7 @@ export interface CollabInitMsg {
   title: string;
   /** 页面所有者用户 ID */
   userId: number;
-  /** 服务端最新画布数据 */
+  /** 服务端基准画布 */
   canvasData: CanvasStorageData;
   /** 当前在线成员列表 */
   members: CollabMember[];

@@ -69,7 +69,7 @@ export async function enableShareController(req: Request, res: Response): Promis
  * 关闭协作分享
  */
 export async function disableShareController(req: Request, res: Response): Promise<void> {
-  const id = assertId(req.body?.id ?? req.query.id);
+  const id = assertId(req.query.id);
   await disableShare(req.userId!, id);
   // 分享关闭：踢掉所有通过分享链接加入的协作者
   kickSharedMembers(id);
