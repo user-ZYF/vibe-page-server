@@ -95,6 +95,7 @@ export async function saveChunk(
   const tmpDir = path.join(TMP_DIR, fileHash);
   // 自动创建父目录，目录已存在时不报错
   fs.mkdirSync(tmpDir, { recursive: true });
+  // 分片在临时目录中以索引命名
   fs.writeFileSync(path.join(tmpDir, String(index)), data);
 
   if (countChunks(tmpDir) < totalChunks) {
@@ -102,24 +103,43 @@ export async function saveChunk(
   }
   // 按顺序流式合并分片数据，构造完整文件（避免一次性加载到内存）
   await mergeChunks(tmpDir, final, totalChunks);
+  // 校验合并文件的 MD5 是否与客户端声称的一致，防止分片损坏或恶意抢注 hash
+  if ((await fileMd5(final)) !== fileHash) {
+    fs.rmSync(final, { force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    throw new BizException(ResultCodeEnum.BAD_REQUEST, '文件校验失败');
+  }
   // 删除目录以及内部的分片数据文件，目录不存在时不报错
   fs.rmSync(tmpDir, { recursive: true, force: true });
   return { url: `/uploads/${path.basename(final)}` };
 }
 
+/** 流式计算文件 MD5 */
+async function fileMd5(filePath: string): Promise<string> {
+  const hash = createHash('md5');
+  for await (const chunk of fs.createReadStream(filePath)) {
+    hash.update(chunk);
+  }
+  return hash.digest('hex');
+}
+
 /** 流式合并：逐个把分片文件 pipe 到目标文件，任意时刻只有一个分片在内存中 */
 async function mergeChunks(tmpDir: string, final: string, totalChunks: number): Promise<void> {
-  const out = fs.createWriteStream(final);
+
+  const writer = fs.createWriteStream(final);
   try {
     for (let i = 0; i < totalChunks; i++) {
-      // end: false 保持写入流打开，等所有分片写完再关闭（pipeline自动处理背压问题）
-      await pipeline(fs.createReadStream(path.join(tmpDir, String(i))), out, { end: false });
+      const reader = fs.createReadStream(path.join(tmpDir, String(i)));
+      // end: false让外部自己处理end流程，pipeline内部不主动end
+      await pipeline(reader, writer, { end: false });
     }
-    out.end();
-    await finished(out);
+    // 开始关闭，此时缓冲区中仍可能存在残余数据
+    writer.end();
+    // 等残余数据也写入完成后才结束函数
+    await finished(writer);
   } catch (err) {
-    // 合并失败时销毁写入流并删除残缺的合并文件，防止被误认为已完成
-    out.destroy();
+    // 合并失败时销毁写入流并删除残缺的合并文件，避免误认为合并完成
+    writer.destroy();
     fs.rmSync(final, { force: true });
     throw err;
   }
