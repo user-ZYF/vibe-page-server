@@ -118,7 +118,7 @@ export async function refresh(token: string): Promise<LoginResult> {
       lock: t.LOCK.UPDATE,
     });
     if (!oldToken || oldToken.revoked !== 0) {
-      throw new BizException(ResultCodeEnum.UNAUTHORIZED, '刷新令牌无效或已过期，请重新登录');
+      throw new BizException(ResultCodeEnum.UNAUTHORIZED, '登录状态已失效，请重新登录');
     }
     const user = await User.findByPk(oldToken.userId, { transaction: t });
     if (!user) {
@@ -126,7 +126,7 @@ export async function refresh(token: string): Promise<LoginResult> {
     }
     if (oldToken.sessionId !== user.sessionId) {
       await oldToken.update({ revoked: 1 });
-      throw new BizException(ResultCodeEnum.UNAUTHORIZED, '刷新令牌无效或已过期，请重新登录');
+      throw new BizException(ResultCodeEnum.UNAUTHORIZED, '登录状态已失效，请重新登录');
     }
     if (oldToken.expiresAt <= Date.now()) {
       await User.update(
@@ -135,7 +135,7 @@ export async function refresh(token: string): Promise<LoginResult> {
       );
       // 断开该用户全部协作连接
       kickUserConnections(user.id);
-      throw new BizException(ResultCodeEnum.UNAUTHORIZED, '刷新令牌无效或已过期，请重新登录');
+      throw new BizException(ResultCodeEnum.UNAUTHORIZED, '登录已过期，请重新登录');
     }
     await oldToken.update({ revoked: 1 }, { transaction: t });
 
