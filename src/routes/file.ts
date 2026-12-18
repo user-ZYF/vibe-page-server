@@ -19,5 +19,8 @@ const chunkUpload = multer({
 // 校验 token
 fileRouter.use(authRequired);
 
-fileRouter.post('/check', checkController);
-fileRouter.post('/chunk', chunkUpload, serialBy('fileHash'), chunkController);
+// check 与 chunk 共用同一把 fileHash 串行锁：check 补合并时不会与分片写入/合并竞态
+const serialFileHash = serialBy('fileHash');
+
+fileRouter.post('/check', serialFileHash, checkController);
+fileRouter.post('/chunk', chunkUpload, serialFileHash, chunkController);

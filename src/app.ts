@@ -1,13 +1,10 @@
 import cors from 'cors';
 import express, { type Express } from 'express';
-import path from 'node:path';
 import { errorHandler } from './middleware/error-handler.js';
 import { authRouter } from './routes/auth.js';
 import { fileRouter } from './routes/file.js';
 import { pageRouter } from './routes/page.js';
-
-/** 上传文件根目录（对外静态托管为 /uploads） */
-const UPLOAD_DIR = path.resolve(import.meta.dirname, '../uploads');
+import { UPLOAD_DIR } from './services/file.js';
 
 /** 组装 Express 应用 */
 export function createApp(): Express {

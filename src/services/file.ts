@@ -6,8 +6,8 @@ import { BizException } from '../common/biz-exception.js';
 import { ResultCodeEnum } from '../constants/result-code.js';
 import type { ChunkDescriptor, FileCheckResult, FileChunkResult } from '../types/file.js';
 
-/** 上传根目录（最终文件 uploads/，分片临时目录 uploads/tmp/{fileHash}/） */
-const UPLOAD_DIR = path.resolve(import.meta.dirname, '../../uploads');
+/** 上传根目录 */
+export const UPLOAD_DIR = path.resolve(import.meta.dirname, '../../uploads');
 const TMP_DIR = path.join(UPLOAD_DIR, 'tmp');
 
 /** 分片临时目录最大存活时间（超过视为中断残留，由定时任务清理） */
@@ -38,20 +38,31 @@ function finalPath(fileHash: string, ext: string): string {
   return path.join(UPLOAD_DIR, ext ? `${fileHash}.${ext}` : fileHash);
 }
 
+/** 查找已合并的文件（fileHash 或 fileHash.xxx），避免同一内容因扩展名不同重复落盘 */
+function findMerged(fileHash: string): string | undefined {
+  if (!fs.existsSync(UPLOAD_DIR)) return undefined;
+  const name = fs
+    .readdirSync(UPLOAD_DIR)
+    .find((n) => n === fileHash || n.startsWith(`${fileHash}.`));
+  return name ? path.join(UPLOAD_DIR, name) : undefined;
+}
+
 /**
  * 校验请求状态
  * @param fileHash 文件 MD5
  * @param fileName 原始文件名
  * @param chunks 客户端的分片清单
  */
-export function checkUpload(
+export async function checkUpload(
   fileHash: string,
   fileName: string,
   chunks: ChunkDescriptor[],
-): FileCheckResult {
+): Promise<FileCheckResult> {
   const ext = resolveExt(fileName);
-  if (fs.existsSync(finalPath(fileHash, ext))) {
-    return { url: `/uploads/${path.basename(finalPath(fileHash, ext))}` };
+  const final = finalPath(fileHash, ext);
+  const merged = findMerged(fileHash);
+  if (merged) {
+    return { url: `/uploads/${path.basename(merged)}` };
   }
   const tmpDir = path.join(TMP_DIR, fileHash);
   // 分片以 index-chunkHash 命名
@@ -62,7 +73,17 @@ export function checkUpload(
     if (!wanted.has(name)) fs.rmSync(path.join(tmpDir, name));
   }
   const needed = chunks.filter((c) => !present.has(`${c.index}-${c.hash}`)).map((c) => c.index);
-  return { needed };
+  if (needed.length > 0) {
+    return { needed };
+  }
+
+  // 分片全齐但 final 不存在：补跑一次合并，失败则数据已清空，让客户端重传
+  try {
+    await mergeChunks(tmpDir, final, fileHash, chunks);
+  } catch {
+    return { needed: chunks.map((c) => c.index) };
+  }
+  return { url: `/uploads/${path.basename(final)}` };
 }
 
 /**
@@ -90,7 +111,7 @@ export async function saveChunk(
   const ext = resolveExt(fileName);
   const final = finalPath(fileHash, ext);
   // 已合并过的文件直接忽略迟到分片，不再重复写盘
-  if (fs.existsSync(final)) {
+  if (findMerged(fileHash)) {
     return {};
   }
   const tmpDir = path.join(TMP_DIR, fileHash);
@@ -112,16 +133,8 @@ export async function saveChunk(
   if (!allPresent) {
     return {};
   }
-  // 按顺序流式合并分片数据，构造完整文件（避免一次性加载到内存）
-  await mergeChunks(tmpDir, final, chunks);
-  // 校验合并文件的 MD5 是否与客户端声称的一致，防止分片损坏或恶意抢注 hash
-  if ((await fileMd5(final)) !== fileHash) {
-    fs.rmSync(final, { force: true });
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-    throw new BizException(ResultCodeEnum.BAD_REQUEST, '文件校验失败');
-  }
-  // 删除目录以及内部的分片数据文件，目录不存在时不报错
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  // 合并并校验整文件（失败抛错且数据已清空）
+  await mergeChunks(tmpDir, final, fileHash, chunks);
   return { url: `/uploads/${path.basename(final)}` };
 }
 
@@ -134,8 +147,19 @@ async function fileMd5(filePath: string): Promise<string> {
   return hash.digest('hex');
 }
 
-/** 流式合并分片 */
-async function mergeChunks(tmpDir: string, final: string, chunks: ChunkDescriptor[]): Promise<void> {
+/**
+ * 流式合并分片并校验整文件 MD5：成功清理临时目录，失败清空数据并抛错
+ * @param tmpDir 分片临时目录
+ * @param final 合并目标文件路径
+ * @param fileHash 文件 MD5（校验合并结果用）
+ * @param chunks 分片清单（确定合并顺序与文件名）
+ */
+async function mergeChunks(
+  tmpDir: string,
+  final: string,
+  fileHash: string,
+  chunks: ChunkDescriptor[],
+): Promise<void> {
   const writer = fs.createWriteStream(final);
   try {
     // 按索引升序排序
@@ -157,6 +181,14 @@ async function mergeChunks(tmpDir: string, final: string, chunks: ChunkDescripto
     fs.rmSync(final, { force: true });
     throw err;
   }
+  // 校验合并文件的 MD5 是否与客户端声称的一致，防止分片损坏或恶意抢注 hash
+  if ((await fileMd5(final)) !== fileHash) {
+    fs.rmSync(final, { force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    throw new BizException(ResultCodeEnum.BAD_REQUEST, '文件校验失败');
+  }
+  // 删除目录以及内部的分片数据文件，目录不存在时不报错
+  fs.rmSync(tmpDir, { recursive: true, force: true });
 }
 
 

@@ -11,7 +11,7 @@ const HASH_RE = /^[a-f0-9]{32}$/;
 /**
  * 检查上传状态
  */
-export function checkController(req: Request, res: Response): void {
+export async function checkController(req: Request, res: Response): Promise<void> {
   requireNonEmpty(req.body, 'fileHash');
   const fileHash = assertFileHash(req.body.fileHash);
   requireNonEmpty(req.body, 'fileName');
@@ -25,7 +25,7 @@ export function checkController(req: Request, res: Response): void {
       throw new BizException(ResultCodeEnum.BAD_REQUEST, 'chunks 参数格式错误');
     }
   }
-  const data = checkUpload(fileHash, req.body.fileName, chunks);
+  const data = await checkUpload(fileHash, req.body.fileName, chunks);
   res.json(Result.success(data));
 }
 
