@@ -93,15 +93,19 @@ export async function saveChunk(
   if (fs.existsSync(final)) {
     return {};
   }
-  // 服务器不能直接信任客户端传的分片哈希，需要自身重新校验一次，防止分片数据传输时损坏或恶意构造hash
-  if (createHash('md5').update(data).digest('hex') !== chunkHash) {
-    throw new BizException(ResultCodeEnum.BAD_REQUEST, '分片校验失败');
-  }
   const tmpDir = path.join(TMP_DIR, fileHash);
-  // 自动创建父目录，目录已存在时不报错
-  fs.mkdirSync(tmpDir, { recursive: true });
-  // 分片在临时目录中以 index-chunkHash 命名，天然隔离不同切分方案
-  fs.writeFileSync(path.join(tmpDir, `${index}-${chunkHash}`), data);
+  const chunkPath = path.join(tmpDir, `${index}-${chunkHash}`);
+  // 串行化可能导致分片已被保存过
+  if (!fs.existsSync(chunkPath)) {
+    // 服务器不能直接信任客户端传的分片哈希，需要自身重新校验一次，防止分片数据传输时损坏或恶意构造hash
+    if (createHash('md5').update(data).digest('hex') !== chunkHash) {
+      throw new BizException(ResultCodeEnum.BAD_REQUEST, '分片校验失败');
+    }
+    // 自动创建父目录，目录已存在时不报错
+    fs.mkdirSync(tmpDir, { recursive: true });
+    // 分片在临时目录中以 index-chunkHash 命名，天然隔离不同切分方案
+    fs.writeFileSync(chunkPath, data);
+  }
 
   // 是否所有分片均已到齐
   const allPresent = chunks.every((c) => fs.existsSync(path.join(tmpDir, `${c.index}-${c.hash}`)));
@@ -130,7 +134,7 @@ async function fileMd5(filePath: string): Promise<string> {
   return hash.digest('hex');
 }
 
-/** 流式合并：按清单的 index 顺序、index-chunkHash 精确文件名逐个 pipe 到目标文件 */
+/** 流式合并分片 */
 async function mergeChunks(tmpDir: string, final: string, chunks: ChunkDescriptor[]): Promise<void> {
   const writer = fs.createWriteStream(final);
   try {
@@ -138,6 +142,7 @@ async function mergeChunks(tmpDir: string, final: string, chunks: ChunkDescripto
     const sorted = [...chunks].sort((a, b) => a.index - b.index);
     // 按顺序合并分片
     for (const c of sorted) {
+      // for await of保证任意时刻内存只有一个分片数据
       const reader = fs.createReadStream(path.join(tmpDir, `${c.index}-${c.hash}`));
       // end: false让外部自己处理end流程，pipeline内部不主动end
       await pipeline(reader, writer, { end: false });

@@ -2,6 +2,7 @@ import { Router } from 'express';
 import multer from 'multer';
 import { checkController, chunkController } from '../controllers/file.js';
 import { authRequired } from '../middleware/auth.js';
+import { serialBy } from '../middleware/serialize.js';
 
 /** 文件上传接口路由（分片续传） */
 export const fileRouter = Router();
@@ -19,4 +20,4 @@ const chunkUpload = multer({
 fileRouter.use(authRequired);
 
 fileRouter.post('/check', checkController);
-fileRouter.post('/chunk', chunkUpload, chunkController);
+fileRouter.post('/chunk', chunkUpload, serialBy('fileHash'), chunkController);
