@@ -72,6 +72,7 @@ export function checkUpload(
  * @param index 分片序号
  * @param chunkHash 分片 MD5（服务端重算校验完整性）
  * @param totalChunks 分片总数
+ * @param chunks 完整分片清单（序号 + 分片 MD5，合并时确定文件名与顺序）
  * @param data 分片内容
  */
 export async function saveChunk(
@@ -80,6 +81,7 @@ export async function saveChunk(
   index: number,
   chunkHash: string,
   totalChunks: number,
+  chunks: ChunkDescriptor[],
   data: Buffer,
 ): Promise<FileChunkResult> {
   if (index < 0 || index >= totalChunks) {
@@ -101,11 +103,13 @@ export async function saveChunk(
   // 分片在临时目录中以 index-chunkHash 命名，天然隔离不同切分方案
   fs.writeFileSync(path.join(tmpDir, `${index}-${chunkHash}`), data);
 
-  if (countChunks(tmpDir) < totalChunks) {
+  // 是否所有分片均已到齐
+  const allPresent = chunks.every((c) => fs.existsSync(path.join(tmpDir, `${c.index}-${c.hash}`)));
+  if (!allPresent) {
     return {};
   }
   // 按顺序流式合并分片数据，构造完整文件（避免一次性加载到内存）
-  await mergeChunks(tmpDir, final, totalChunks);
+  await mergeChunks(tmpDir, final, chunks);
   // 校验合并文件的 MD5 是否与客户端声称的一致，防止分片损坏或恶意抢注 hash
   if ((await fileMd5(final)) !== fileHash) {
     fs.rmSync(final, { force: true });
@@ -126,17 +130,15 @@ async function fileMd5(filePath: string): Promise<string> {
   return hash.digest('hex');
 }
 
-/** 流式合并：逐个把分片文件 pipe 到目标文件，任意时刻只有一个分片在内存中 */
-async function mergeChunks(tmpDir: string, final: string, totalChunks: number): Promise<void> {
-  const files = fs.readdirSync(tmpDir);
-  const chunkName = (index: number) => files.find((name) => name.startsWith(`${index}-`));
-
+/** 流式合并：按清单的 index 顺序、index-chunkHash 精确文件名逐个 pipe 到目标文件 */
+async function mergeChunks(tmpDir: string, final: string, chunks: ChunkDescriptor[]): Promise<void> {
   const writer = fs.createWriteStream(final);
   try {
-    for (let i = 0; i < totalChunks; i++) {
-      const name = chunkName(i);
-      if (!name) throw new BizException(ResultCodeEnum.INTERNAL_ERROR, '分片文件缺失');
-      const reader = fs.createReadStream(path.join(tmpDir, name));
+    // 按索引升序排序
+    const sorted = [...chunks].sort((a, b) => a.index - b.index);
+    // 按顺序合并分片
+    for (const c of sorted) {
+      const reader = fs.createReadStream(path.join(tmpDir, `${c.index}-${c.hash}`));
       // end: false让外部自己处理end流程，pipeline内部不主动end
       await pipeline(reader, writer, { end: false });
     }
@@ -152,10 +154,6 @@ async function mergeChunks(tmpDir: string, final: string, totalChunks: number): 
   }
 }
 
-/** 统计临时目录中已收到的分片数 */
-function countChunks(tmpDir: string): number {
-  return fs.readdirSync(tmpDir).length;
-}
 
 /**
  * 清理分片临时目录：删除最后修改时间超过 maxAgeMs 的目录（中断上传的残留）

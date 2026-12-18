@@ -42,12 +42,31 @@ export async function chunkController(req: Request, res: Response): Promise<void
   if (!Number.isInteger(index) || index < 0 || !Number.isInteger(totalChunks) || totalChunks <= 0) {
     throw new BizException(ResultCodeEnum.BAD_REQUEST, 'chunkIndex/totalChunks 参数格式错误');
   }
+
+  // 完整分片清单（JSON）：合并时按清单确定各分片文件名与拼接顺序
+  let chunks: ChunkDescriptor[];
+  try {
+    chunks = JSON.parse(req.body.chunks) as ChunkDescriptor[];
+  } catch {
+    // JSON序列有问题
+    throw new BizException(ResultCodeEnum.BAD_REQUEST, 'chunks 参数格式错误');
+  }
+  if (
+    // chunks长度不对
+    chunks.length !== totalChunks ||
+    // chunkHash格式不对或hash不对应
+    chunks.some((c, i) => c.index !== i || !HASH_RE.test(c.hash)) ||
+    chunks[index]?.hash !== chunkHash
+  ) {
+    throw new BizException(ResultCodeEnum.BAD_REQUEST, 'chunks 参数格式错误');
+  }
+
   const data = req.file?.buffer;
   if (!Buffer.isBuffer(data) || data.length === 0) {
     throw new BizException(ResultCodeEnum.BAD_REQUEST, '分片内容不能为空');
   }
 
   const fileName = String(req.body.fileName);
-  const result = await saveChunk(fileHash, fileName, index, chunkHash, totalChunks, data);
+  const result = await saveChunk(fileHash, fileName, index, chunkHash, totalChunks, chunks, data);
   res.json(Result.success(result));
 }
