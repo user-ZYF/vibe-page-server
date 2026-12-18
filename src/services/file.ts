@@ -4,7 +4,7 @@ import { pipeline, finished } from 'node:stream/promises';
 import path from 'node:path';
 import { BizException } from '../common/biz-exception.js';
 import { ResultCodeEnum } from '../constants/result-code.js';
-import type { FileCheckResult, FileChunkResult } from '../types/file.js';
+import type { ChunkDescriptor, FileCheckResult, FileChunkResult } from '../types/file.js';
 
 /** 上传根目录（最终文件 uploads/，分片临时目录 uploads/tmp/{fileHash}/） */
 const UPLOAD_DIR = path.resolve(import.meta.dirname, '../../uploads');
@@ -39,26 +39,29 @@ function finalPath(fileHash: string, ext: string): string {
 }
 
 /**
- * 校验请求状态：文件已存在返回 url，否则返回缺失的分片序号
+ * 校验请求状态
  * @param fileHash 文件 MD5
- * @param fileName 原始文件名（取扩展名用）
- * @param totalChunks 分片总数
+ * @param fileName 原始文件名
+ * @param chunks 客户端的分片清单
  */
 export function checkUpload(
   fileHash: string,
   fileName: string,
-  totalChunks: number,
+  chunks: ChunkDescriptor[],
 ): FileCheckResult {
   const ext = resolveExt(fileName);
   if (fs.existsSync(finalPath(fileHash, ext))) {
     return { url: `/uploads/${path.basename(finalPath(fileHash, ext))}` };
   }
   const tmpDir = path.join(TMP_DIR, fileHash);
-  const needed: number[] = [];
-  for (let i = 0; i < totalChunks; i++) {
-    // 分片以索引命名，方便合并时知晓顺序
-    if (!fs.existsSync(path.join(tmpDir, String(i)))) needed.push(i);
+  // 分片以 index-chunkHash 命名
+  const wanted = new Set(chunks.map((chunk) => `${chunk.index}-${chunk.hash}`));
+  const present = new Set(fs.existsSync(tmpDir) ? fs.readdirSync(tmpDir) : []);
+  for (const name of present) {
+    // 删除没有在序列中出现的分片数据
+    if (!wanted.has(name)) fs.rmSync(path.join(tmpDir, name));
   }
+  const needed = chunks.filter((c) => !present.has(`${c.index}-${c.hash}`)).map((c) => c.index);
   return { needed };
 }
 
@@ -95,8 +98,8 @@ export async function saveChunk(
   const tmpDir = path.join(TMP_DIR, fileHash);
   // 自动创建父目录，目录已存在时不报错
   fs.mkdirSync(tmpDir, { recursive: true });
-  // 分片在临时目录中以索引命名
-  fs.writeFileSync(path.join(tmpDir, String(index)), data);
+  // 分片在临时目录中以 index-chunkHash 命名，天然隔离不同切分方案
+  fs.writeFileSync(path.join(tmpDir, `${index}-${chunkHash}`), data);
 
   if (countChunks(tmpDir) < totalChunks) {
     return {};
@@ -125,11 +128,15 @@ async function fileMd5(filePath: string): Promise<string> {
 
 /** 流式合并：逐个把分片文件 pipe 到目标文件，任意时刻只有一个分片在内存中 */
 async function mergeChunks(tmpDir: string, final: string, totalChunks: number): Promise<void> {
+  const files = fs.readdirSync(tmpDir);
+  const chunkName = (index: number) => files.find((name) => name.startsWith(`${index}-`));
 
   const writer = fs.createWriteStream(final);
   try {
     for (let i = 0; i < totalChunks; i++) {
-      const reader = fs.createReadStream(path.join(tmpDir, String(i)));
+      const name = chunkName(i);
+      if (!name) throw new BizException(ResultCodeEnum.INTERNAL_ERROR, '分片文件缺失');
+      const reader = fs.createReadStream(path.join(tmpDir, name));
       // end: false让外部自己处理end流程，pipeline内部不主动end
       await pipeline(reader, writer, { end: false });
     }

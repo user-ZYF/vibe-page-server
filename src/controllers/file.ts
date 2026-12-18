@@ -25,7 +25,7 @@ export function checkController(req: Request, res: Response): void {
       throw new BizException(ResultCodeEnum.BAD_REQUEST, 'chunks 参数格式错误');
     }
   }
-  const data = checkUpload(fileHash, req.body.fileName, chunks.length);
+  const data = checkUpload(fileHash, req.body.fileName, chunks);
   res.json(Result.success(data));
 }
 
